@@ -1,0 +1,206 @@
+
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+import numpy as np
+
+st.set_page_config(
+    page_title="Börsrobot Sverige",
+    page_icon="📈",
+    layout="centered"
+)
+
+st.markdown("""
+<style>
+.block-container {
+    padding-top: 1.5rem;
+    max-width: 850px;
+}
+[data-testid="stMetric"] {
+    background: #f3f5f8;
+    padding: 14px;
+    border-radius: 12px;
+}
+</style>
+""", unsafe_allow_html=True)
+
+AKTIER = {
+    "Volvo B": "VOLV-B.ST",
+    "Ericsson B": "ERIC-B.ST",
+    "Investor B": "INVE-B.ST",
+    "SEB A": "SEB-A.ST",
+    "Swedbank A": "SWED-A.ST",
+    "H&M B": "HM-B.ST",
+    "Atlas Copco A": "ATCO-A.ST",
+    "Assa Abloy B": "ASSA-B.ST",
+    "Saab B": "SAAB-B.ST",
+    "EQT": "EQT.ST"
+}
+
+@st.cache_data(ttl=900)
+def hamta_analys():
+    resultat = []
+
+    for namn, ticker in AKTIER.items():
+        try:
+            data = yf.Ticker(ticker).history(
+                period="6mo",
+                interval="1d",
+                auto_adjust=True
+            )
+
+            if data.empty or len(data) < 50:
+                continue
+
+            close = data["Close"]
+            volume = data["Volume"]
+
+            ma20 = close.rolling(20).mean()
+            ma50 = close.rolling(50).mean()
+
+            delta = close.diff()
+            gain = delta.clip(lower=0)
+            loss = -delta.clip(upper=0)
+
+            avg_gain = gain.ewm(
+                alpha=1/14, adjust=False, min_periods=14
+            ).mean()
+            avg_loss = loss.ewm(
+                alpha=1/14, adjust=False, min_periods=14
+            ).mean()
+
+            rs = avg_gain / avg_loss.replace(0, np.nan)
+            rsi = 100 - (100 / (1 + rs))
+
+            volym_snitt = volume.rolling(20).mean()
+            volym_ratio = volume / volym_snitt
+
+            kurs = float(close.iloc[-1])
+            m20 = float(ma20.iloc[-1])
+            m50 = float(ma50.iloc[-1])
+            rsi_senast = float(rsi.iloc[-1])
+            volym_senast = float(volym_ratio.iloc[-1])
+
+            if not all(np.isfinite(x) for x in
+                       [kurs, m20, m50, rsi_senast, volym_senast]):
+                continue
+
+            poang = 0
+            if kurs > m20:
+                poang += 1
+            if m20 > m50:
+                poang += 1
+            if 50 <= rsi_senast <= 70:
+                poang += 1
+            if volym_senast > 1.2:
+                poang += 1
+
+            if poang >= 3:
+                signal = "KÖPKANDIDAT"
+            elif kurs < m20 and rsi_senast < 50:
+                signal = "SÄLJ / OMPRÖVA"
+            else:
+                signal = "AVVAKTA"
+
+            resultat.append({
+                "Aktie": namn,
+                "Ticker": ticker,
+                "Kurs": kurs,
+                "RSI": rsi_senast,
+                "Poäng": poang,
+                "Signal": signal,
+                "Datum": data.index[-1].strftime("%Y-%m-%d"),
+                "MA20": m20,
+                "MA50": m50,
+                "Volym": volym_senast
+            })
+
+        except Exception:
+            continue
+
+    return pd.DataFrame(resultat)
+
+
+st.title("📈 Börsrobot Sverige")
+st.caption("Din personliga svenska aktiebevakning")
+
+if st.button("🔄 Uppdatera aktieanalysen", use_container_width=True):
+    hamta_analys.clear()
+
+with st.spinner("Analyserar svenska aktier..."):
+    df = hamta_analys()
+
+if df.empty:
+    st.error("Kunde inte hämta aktiedata. Försök igen senare.")
+    st.stop()
+
+antal_kop = len(df[df["Signal"] == "KÖPKANDIDAT"])
+antal_vanta = len(df[df["Signal"] == "AVVAKTA"])
+antal_salj = len(df[df["Signal"] == "SÄLJ / OMPRÖVA"])
+
+st.subheader("Dagens översikt")
+
+a, b, c = st.columns(3)
+a.metric("🟢 Köpkandidater", antal_kop)
+b.metric("🟡 Avvakta", antal_vanta)
+c.metric("🔴 Sälj/ompröva", antal_salj)
+
+st.divider()
+st.subheader("Aktier att bevaka")
+
+ordning = {
+    "KÖPKANDIDAT": 0,
+    "AVVAKTA": 1,
+    "SÄLJ / OMPRÖVA": 2
+}
+
+df["Sortering"] = df["Signal"].map(ordning)
+df = df.sort_values(["Sortering", "Poäng"], ascending=[True, False])
+
+for _, rad in df.iterrows():
+    signal = rad["Signal"]
+
+    if signal == "KÖPKANDIDAT":
+        ikon = "🟢"
+    elif signal == "AVVAKTA":
+        ikon = "🟡"
+    else:
+        ikon = "🔴"
+
+    with st.container(border=True):
+        st.markdown(f"### {ikon} {rad['Aktie']}")
+        st.markdown(f"**{rad['Signal']}**")
+        x, y = st.columns(2)
+        x.metric("Senaste kurs", f"{rad['Kurs']:.2f} kr")
+        y.metric("Poäng", f"{rad['Poäng']}/4")
+        st.caption(
+            f"RSI: {rad['RSI']:.1f} · "
+            f"Senaste handelsdag: {rad['Datum']}"
+        )
+
+st.divider()
+st.subheader("🔎 Fördjupad aktieanalys")
+
+vald = st.selectbox("Välj aktie", df["Aktie"].tolist())
+aktie = df[df["Aktie"] == vald].iloc[0]
+
+st.markdown(f"### {vald}")
+st.metric("Kurs", f"{aktie['Kurs']:.2f} kr")
+st.write(f"**Robotsignal:** {aktie['Signal']}")
+st.write(f"**RSI:** {aktie['RSI']:.1f}")
+st.write(f"**MA20:** {aktie['MA20']:.2f} kr")
+st.write(f"**MA50:** {aktie['MA50']:.2f} kr")
+
+graf = yf.Ticker(aktie["Ticker"]).history(
+    period="6mo", interval="1d", auto_adjust=True
+)
+
+if not graf.empty:
+    st.line_chart(graf["Close"])
+
+st.divider()
+st.caption(
+    "Data från Yahoo Finance. Kurser kan vara fördröjda. "
+    "Analysen är automatisk och utgör inte en köp- eller säljrekommendation. "
+    "Kontrollera alltid uppgifterna innan du fattar investeringsbeslut."
+)
